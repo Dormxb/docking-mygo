@@ -1,36 +1,16 @@
 # Docking for MyGo
 
-一个面向 MyGo 原生 UI 的轻量停靠组件，支持独立浮动窗口和四边停靠；交互参考 [Qt Advanced Docking System](https://github.com/githubuser0xFFFF/Qt-Advanced-Docking-System)，不追求功能一一对应。
+一个供其他 MyGo 原生 UI 应用导入的轻量 Go 库，支持独立浮动窗口和四边停靠。宿主应用保留自己的窗口、界面和面板状态，按需将停靠工作区嵌入现有布局。交互参考 [Qt Advanced Docking System](https://github.com/githubuser0xFFFF/Qt-Advanced-Docking-System)，不追求功能一一对应。
 
-## 运行示例
+## 接入自己的 MyGo 项目
 
-需要 Go 1.27.3 或更新版本。当前依赖 MyGo v0.11.1，版本以 `go.mod` 为准：
-
-```sh
-go run ./cmd/demo
-```
-
-最小接入示例：`go run ./examples/minimal`。
-
-按住面板标题开始拖动后，独立浮动窗口会出现并跟随指针。将它移到工作区中间或主窗口外松开，即可保持浮动；移到工作区左、右、上、下边缘时，方向标记和半透明区域会提示停靠位置，松开即可停靠。浮动窗口可独立移动和调整大小，随主窗口关闭。
-
-拖动分隔线可调整停靠区域大小；点击标题栏的关闭按钮隐藏面板，示例顶部的同名按钮可重新显示。
-
-停靠区过窄时，标签栏可横向滚动，图钉和关闭按钮保持可用。面板内容可纵向滚动；面板提供者可以为内容根元素设置 `MinHeight`，确保空间不足时能滚动到下方控件。
-
-点击停靠面板标题栏的图钉按钮可将该面板收起到对应边缘。悬停或点击边缘标签临时展开，鼠标离开后会自动收起；在面板内编辑时保持展开，点击外部可收起。展开后再次点击图钉可固定回停靠区，按 `Esc` 可收起临时面板。
-
-标题获得键盘焦点后，也可以使用 `Ctrl+Shift+方向键` 停靠，`Ctrl+Shift+F` 浮动；macOS 使用 `Command` 代替 `Ctrl`。`Esc` 或系统取消指针操作会撤销正在进行的拖拽。
-
-## 接入
-
-停靠组件按照 MyGo 原生 UI 插件常见的 Go 包方式使用。每个面板只需提供唯一 ID、标题和 MyGo 视图函数；宿主决定注册哪些面板。示例中的 [`examples/demopanels`](examples/demopanels/panels.go) 是一个独立的面板包。
-
-发布后可在应用模块中安装：
+需要 Go 1.27.3 或更新版本；当前版本依赖 MyGo v0.11.1。在宿主应用的 `go.mod` 所在目录安装：
 
 ```sh
 go get github.com/Dormxb/docking-mygo@v0.1.0
 ```
+
+停靠组件按照 MyGo 原生 UI 插件常见的 Go 包方式使用。每个面板只需提供唯一 ID、标题和 MyGo 视图函数；宿主决定注册哪些面板。面板可以放在应用自己的独立 Go 包中，示例见 [`examples/demopanels`](examples/demopanels/panels.go)。
 
 导入包：
 
@@ -70,11 +50,31 @@ if err := a.dock.AttachWindow(win); err != nil {
 }
 ```
 
-`AttachWindow` 必须在打开浮动面板之前调用。可运行的完整示例见 [`examples/minimal`](examples/minimal/main.go)。
+`Workspace.View` 可以放在宿主已有的工具栏等界面下方，其第二个参数绘制宿主的中央内容。`AttachWindow` 必须在打开浮动面板之前调用。可运行的完整示例见 [`examples/minimal`](examples/minimal/main.go)。
 
 通过 `Dock`、`Float`、`Close`、`Show` 可以编程控制已注册面板，`SetAutoHide(id, true/false)` 控制边缘自动收起，`Visible`、`AutoHidden` 和 `LocationOf` 可以读取状态。`Close` 隐藏面板而不注销；自动收起的面板仍算可见。关闭并重新显示保留自动收起设置；移动到其他边缘或浮动会恢复普通停靠状态。组件及其状态应在 MyGo 窗口的主线程使用；从后台任务调用时用 `Window.Update` 切回主线程，保证窗口重绘。一个 `Workspace` 对应一个视图，不要同时挂到多个窗口。
 
 面板切换位置或隐藏时，MyGo 可能卸载并重新构建对应 UI 元素。需要保留的数据应由面板提供者持有，不应保存 `ui.Element` 或依赖元素局部状态跨位置保留。
+
+## 运行演示
+
+在本仓库中运行：
+
+```sh
+go run ./cmd/demo
+# 最小接入示例
+go run ./examples/minimal
+```
+
+按住面板标题开始拖动后，独立浮动窗口会出现并跟随指针。将它移到工作区中间或主窗口外松开，即可保持浮动；移到工作区左、右、上、下边缘时，方向标记和半透明区域会提示停靠位置，松开即可停靠。浮动窗口可独立移动和调整大小，随主窗口关闭。
+
+拖动分隔线可调整停靠区域大小；点击标题栏的关闭按钮隐藏面板，示例顶部的同名按钮可重新显示。
+
+停靠区过窄时，标签栏可横向滚动，图钉和关闭按钮保持可用。面板内容可纵向滚动；面板提供者可以为内容根元素设置 `MinHeight`，确保空间不足时能滚动到下方控件。
+
+点击停靠面板标题栏的图钉按钮可将该面板收起到对应边缘。悬停或点击边缘标签临时展开，鼠标离开后会自动收起；在面板内编辑时保持展开，点击外部可收起。展开后再次点击图钉可固定回停靠区，按 `Esc` 可收起临时面板。
+
+标题获得键盘焦点后，也可以使用 `Ctrl+Shift+方向键` 停靠，`Ctrl+Shift+F` 浮动；macOS 使用 `Command` 代替 `Ctrl`。`Esc` 或系统取消指针操作会撤销正在进行的拖拽。
 
 ## 当前范围
 

@@ -1,0 +1,53 @@
+package docking_test
+
+import (
+	"testing"
+
+	docking "github.com/Dormxb/docking-mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+// Exercise the public API as an embedding application, without depending on
+// the workspace's private state or the demonstration application.
+func TestWorkspaceEmbeddedInHost(t *testing.T) {
+	var workspace docking.Workspace
+	var grid bool
+	if err := workspace.Register(docking.Panel{
+		ID: "inspector", Title: "Inspector",
+		Content: func(c *ui.Context) { ui.Checkbox(c, &grid, "Grid enabled") },
+	}, docking.Right); err != nil {
+		t.Fatal(err)
+	}
+
+	host := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			button := ui.ButtonBase(c.Key("restore")).Label("Restore Inspector")
+			button.Children(func() { ui.Text(c, "Restore Inspector") })
+			button.OnClick(func() { _ = workspace.Show("inspector") })
+			ui.Box(c).FillWidth().Grow(1).Children(func() {
+				workspace.View(c, func(c *ui.Context) { ui.Text(c, "Host editor") })
+			})
+		})
+	}, 960, 640)
+	if !host.HasText("Host editor") {
+		t.Fatal("the host's central content was not rendered")
+	}
+	if err := host.Click("Grid enabled"); err != nil || !grid {
+		t.Fatalf("panel state did not change: grid=%v, err=%v", grid, err)
+	}
+	if err := host.Click("Close Inspector"); err != nil || workspace.Visible("inspector") {
+		t.Fatalf("panel did not close: visible=%v, err=%v", workspace.Visible("inspector"), err)
+	}
+	if !host.HasText("Host editor") {
+		t.Fatal("closing the panel removed the host's central content")
+	}
+	if err := host.Click("Restore Inspector"); err != nil || !workspace.Visible("inspector") {
+		t.Fatalf("host could not restore the panel: visible=%v, err=%v", workspace.Visible("inspector"), err)
+	}
+	if !grid {
+		t.Fatal("the panel provider's state was lost after restoring")
+	}
+	if err := host.Click("Grid enabled"); err != nil || grid {
+		t.Fatalf("restored panel did not retain its state binding: grid=%v, err=%v", grid, err)
+	}
+}
