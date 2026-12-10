@@ -6,13 +6,15 @@
 
 ### 1. 安装依赖
 
-需要 Go 1.27.3 或更新版本。`docking-mygo v0.1.0` 依赖 MyGo v0.11.1；在已有 MyGo 项目的 `go.mod` 所在目录执行：
+需要 Go 1.27.3 或更新版本。`beta` 分支使用 MyGo `v1.0.0-beta.10`。在宿主项目的 `go.mod` 所在目录执行以下命令安装：
 
 ```sh
-go get github.com/Dormxb/docking-mygo@v0.1.0
+go get github.com/Dormxb/docking-mygo@beta
 ```
 
-如果要新建一个独立项目试运行，可以先执行 `go mod init example.com/docking-example`，再安装依赖；已有 Go 模块不需要重复初始化。
+已发布的 `docking-mygo v0.1.0` 对应 MyGo v0.11.1。下方示例使用 MyGo 1.0 的视图 API。
+
+如果要新建一个独立项目试运行，可以先执行 `go mod init example.com/docking-example`，再安装依赖。
 
 ### 2. 创建工作区并注册面板
 
@@ -27,17 +29,18 @@ import (
 
 	docking "github.com/Dormxb/docking-mygo"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func main() {
 	var workspace docking.Workspace
-	notes := "Hello from a docking panel."
+	notes := ui.NewSignal("Hello from a docking panel.")
 	if err := workspace.Register(docking.Panel{
 		ID: "notes", Title: "Notes",
-		Content: func(c *ui.Context) {
-			ui.Column(c).Fill().MinHeight(180).Padding(12).Children(func() {
-				ui.TextArea(c, &notes).Fill()
+		Content: func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(180), s.Padding(12)).Children(func() {
+				ui.TextArea(notes).Style(s.Width(s.Fill), s.Height(s.Fill))
 			})
 		},
 	}, docking.Left); err != nil {
@@ -46,9 +49,9 @@ func main() {
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Docking example", Width: 900, Height: 600,
-			Content: ui.View(func(c *ui.Context) {
-				workspace.View(c, func(c *ui.Context) {
-					ui.Box(c).Fill().Center().Children(func() { ui.Text(c, "Main content") })
+			Content: ui.View(func() {
+				workspace.View(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { ui.Text("Main content") })
 				})
 			}),
 		})
@@ -73,15 +76,15 @@ go run .
 ### 3. 合并到已有应用
 
 1. 在宿主应用的状态中持有一个 `docking.Workspace`，以及需要在面板切换后保留的数据。
-2. 调用 `Register` 添加面板：为每个面板提供唯一 `ID`、`Title` 和 MyGo `Content` 视图函数，并指定 `docking.Left`、`docking.Right`、`docking.Top` 或 `docking.Bottom` 作为初始位置。
-3. 在宿主的视图中调用 `workspace.View(c, central)`。`central` 绘制原有的中央内容；工作区会填满父容器，因此可以放在已有工具栏等界面下方。
+2. 调用 `Register` 添加面板，为每个面板提供唯一 `ID`、`Title` 和 `Content func()`，并指定 `docking.Left`、`docking.Right`、`docking.Top` 或 `docking.Bottom` 作为初始位置。
+3. 在宿主的视图中调用 `workspace.View(central)`。`central` 是绘制原有中央内容的 `func()`。工作区会填满父容器，可以放在已有工具栏下方。
 4. 创建宿主的 `mygo.Window` 后，在主线程调用 `workspace.AttachWindow(window)`，再打开浮动面板。
 
 面板视图可以放在宿主自己的独立 Go 包中，再由应用注册；示例见 [`examples/demopanels`](examples/demopanels/panels.go)。目前这些包在编译时导入。
 
 通过 `Dock`、`Float`、`Close`、`Show` 可以编程控制已注册面板，`SetAutoHide(id, true/false)` 控制边缘自动收起，`Visible`、`AutoHidden` 和 `LocationOf` 可以读取状态。`Close` 隐藏面板而不注销；自动收起的面板仍算可见。关闭并重新显示保留自动收起设置；移动到其他边缘或浮动会恢复普通停靠状态。组件及其状态应在 MyGo 窗口的主线程使用；从后台任务调用时用 `Window.Update` 切回主线程，保证窗口重绘。一个 `Workspace` 对应一个视图，不要同时挂到多个窗口。
 
-面板切换位置或隐藏时，MyGo 可能卸载并重新构建对应 UI 元素。需要保留的数据应由面板提供者持有，不应保存 `ui.Element` 或依赖元素局部状态跨位置保留。
+面板切换位置或隐藏时，MyGo 可能卸载并重新构建对应 UI 元素。将需要保留的输入值等数据放在面板提供者持有的 `ui.Signal` 中，重新挂载时绑定同一信号。
 
 ## 运行演示
 

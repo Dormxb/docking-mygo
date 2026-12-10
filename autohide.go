@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -11,155 +12,147 @@ const autoRailSize = float32(34)
 const autoHideDelay = 350 * time.Millisecond
 
 // The rails occupy layout space; the temporarily expanded panel overlays it.
-func (w *Workspace) autoLayout(c *ui.Context, central func(*ui.Context), root ui.Rect) {
-	if len(w.autoGroup(Left))+len(w.autoGroup(Right))+len(w.autoGroup(Top))+len(w.autoGroup(Bottom)) == 0 {
-		w.topLayout(c, central, root)
-		return
-	}
-	ui.Column(c.Key("auto-shell")).Fill().Children(func() {
-		w.autoRail(c, Top, root)
-		ui.Row(c.Key("auto-body")).FillWidth().Grow(1).Children(func() {
-			w.autoRail(c, Left, root)
-			ui.Box(c.Key("auto-workspace")).Grow(1).FillHeight().Children(func() {
-				w.topLayout(c, central, root)
-			})
-			w.autoRail(c, Right, root)
+func (w *Workspace) autoLayout(central func()) {
+	ui.Column().Key("auto-shell").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		w.autoRail(Top)
+		ui.Row().Key("auto-body").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			w.autoRail(Left)
+			ui.Box().Key("auto-workspace").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).
+				Children(func() { w.dockLayout(central) })
+			w.autoRail(Right)
 		})
-		w.autoRail(c, Bottom, root)
+		w.autoRail(Bottom)
 	})
 }
 
-func (w *Workspace) autoRail(c *ui.Context, edge Location, root ui.Rect) {
-	group := w.autoGroup(edge)
-	if len(group) == 0 {
-		return
-	}
-	vertical := edge == Left || edge == Right
-	key := fmt.Sprintf("auto-rail-scroll:%d", edge)
-	if vertical {
-		ui.Scroll(c.Key(key)).Width(autoRailSize).FillHeight().Background(c.Theme().Surface).Children(func() {
-			ui.Column(c.Key("auto-rail")).FillWidth().Children(func() {
-				for _, p := range group {
-					w.autoTab(c, p, root, true)
-				}
-			})
-		})
-	} else {
-		ui.ScrollHorizontal(c.Key(key)).FillWidth().Height(autoRailSize).Background(c.Theme().Surface).Children(func() {
-			ui.Row(c.Key("auto-rail")).FillHeight().Children(func() {
-				for _, p := range group {
-					w.autoTab(c, p, root, false)
-				}
-			})
-		})
-	}
-}
-
-func (w *Workspace) autoTab(c *ui.Context, p *panelState, root ui.Rect, vertical bool) {
-	t := c.Theme()
-	label := "Open " + p.panel.Title
-	b := ui.ButtonBase(c.Key("auto-tab:" + p.panel.ID)).Center().Shrink(0).
-		Label(label).Tooltip(p.panel.Title).Cursor(ui.CursorPointer)
-	textWidth, textHeight := c.MeasureText(0, ui.Span{Text: p.panel.Title, Size: 12})
-	length := max(float32(64), textWidth+24)
-	if vertical {
-		b.Width(autoRailSize).Height(length)
-	} else {
-		b.Height(autoRailSize).Padding(0, 14)
-	}
-	hovered := b.Hovered()
-	if !hovered && w.autoDismissed == p.panel.ID {
-		w.autoDismissed = ""
-	}
-	if hovered && w.drag == nil && w.autoDismissed != p.panel.ID {
-		w.openAutoHide(p)
-	}
-	active := w.autoOpen == p.panel.ID
-	if active {
-		w.autoRailHot = w.autoRailHot || hovered || b.FocusVisible()
-		if r := b.Bounds(); r.W > 0 && r.H > 0 {
-			w.autoTabRect = ui.Rect{X: r.X - root.X, Y: r.Y - root.Y, W: r.W, H: r.H}
+func (w *Workspace) autoRail(edge Location) {
+	rail := w.edges[edge].rail
+	ui.Show(func() bool { return len(rail.Get()) != 0 }, func() {
+		vertical := edge == Left || edge == Right
+		bounds := s.Of(s.Width(s.Fill), s.Height(autoRailSize),
+			s.Direction(s.Horizontal), s.Overflow(s.ScrollX))
+		if vertical {
+			bounds = s.Of(s.Width(autoRailSize), s.Height(s.Fill))
 		}
-		b.Background(t.Background)
-	} else if hovered {
-		b.Background(t.SurfaceHover)
-	}
-	ink := t.TextMuted
-	if active {
-		ink = t.Text
-	}
-	if vertical {
-		b.Draw(func(painter *ui.Painter, r ui.Rect) {
-			x, y := r.X+r.W/2, r.Y+r.H/2
-			painter.Transform(ui.Rotation(-90), x, y, func() {
-				painter.Text(x-textWidth/2, y-textHeight/2, p.panel.Title, 12, ink)
-			})
+		ui.ScrollView().Key(fmt.Sprintf("auto-rail-scroll:%d", edge)).
+			Style(bounds, s.NoShrink(true), s.Background(s.Palette.Surface)).Children(func() {
+			ui.For(rail, panelID, func(p *panelState) { w.autoTab(p, vertical) })
 		})
-	} else {
-		b.Children(func() { ui.Text(c, p.panel.Title).FontSize(12).TextColor(ink) })
-	}
-	b.OnClick(func() {
-		w.openAutoHide(p)
-		// An accessibility or keyboard activation has no pointer over the
-		// tab. Keep it open until an outside click or Escape.
-		if !hovered {
-			w.autoHold = true
-		}
 	})
 }
 
-func (w *Workspace) autoOverlay(c *ui.Context, root ui.Rect) {
-	p := w.byID[w.autoOpen]
-	if p == nil || !p.visible || !p.autoHide || root.W <= 0 || root.H <= 0 {
-		return
-	}
-	r := w.autoOverlayRect(p.location, root.W, root.H)
-	w.autoRect = r
-	t := c.Theme()
-	box := ui.Column(c.Key("auto-panel:"+p.panel.ID)).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).
-		Background(t.Background).Border(1, t.Border).Shadow(0, 3, 12, 0, ui.RGBA(0, 0, 0, 0.35)).Clip()
-	hot, focused := box.Hovered(), box.FocusWithin()
-	box.Children(func() {
-		ui.Row(c.Key("auto-title")).FillWidth().Height(38).Background(t.Surface).AlignItems(ui.Center).Children(func() {
-			ui.ScrollHorizontal(c.Key("auto-title-tab")).Grow(1).Shrink(1).MinWidth(0).FillHeight().Children(func() {
-				w.tab(c, p, root, true, false)
-			})
-			w.pinButton(c, p)
-			w.closeButton(c, p)
-		})
-		ui.Scroll(c.Key("auto-content:" + p.panel.ID)).FillWidth().Grow(1).Children(func() {
-			if w.drag == nil || w.drag.id != p.panel.ID || p.window == nil {
-				p.panel.Content(c)
+func (w *Workspace) autoTab(p *panelState, vertical bool) {
+	title := p.panel.Title
+	b := ui.ButtonBase().Key("auto-tab:"+p.panel.ID).Ref(&p.railTab).
+		Style(s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
+			s.Dynamic(func() s.Attr {
+				if w.autoOpen.Get() == p {
+					return s.Background(s.Palette.Background)
+				}
+				return s.Hover(s.Background(s.Palette.SurfaceHover))
+			})).
+		Label("Open " + title).Tooltip(title).
+		OnHover(func(in bool) {
+			if in {
+				w.autoRailHot.Set(p)
+				if w.drag == nil {
+					w.openAutoHide(p, false)
+				}
+			} else if w.autoRailHot.Peek() == p {
+				w.autoRailHot.Set(nil)
 			}
+		}).
+		OnClick(func() {
+			// Keyboard or accessibility activation does not require a hovered tab.
+			w.openAutoHide(p, w.autoRailHot.Peek() != p)
+		})
+
+	if vertical {
+		label := ui.ShapeText(title, s.FontSize(12), 0)
+		b.Style(s.Width(autoRailSize), s.Height(max(64, label.Width+24))).
+			Draw(func(painter *ui.Painter, r ui.Rect) {
+				ink := s.Palette.TextMuted
+				if w.autoOpen.Peek() == p {
+					ink = s.Palette.Text
+				}
+				x, y := r.X+r.W/2, r.Y+r.H/2
+				painter.Transform(ui.Rotation(-90).Around(x, y), func() {
+					painter.Text(label, x-label.Width/2, y-label.Height/2, ink)
+				})
+			})
+		ui.Effect(func() {
+			w.autoOpen.Get()
+			b.Repaint()
+		})
+	} else {
+		b.Style(s.Height(autoRailSize), s.Padding(0, 14)).Children(func() {
+			ui.Text(title).Style(s.FontSize(12), s.TextColor(func() s.Color {
+				if w.autoOpen.Get() == p {
+					return s.Palette.Text
+				}
+				return s.Palette.TextMuted
+			}))
+		})
+	}
+}
+
+func (w *Workspace) autoOverlay() {
+	size := w.root.Size()
+	ui.DynamicOn(w.autoOpen.Get, func(p *panelState) {
+		if p == nil {
+			return
+		}
+		c := ui.Current()
+		hovered := ui.NewSignal(false)
+		box := ui.Column().Key("auto-panel:"+p.panel.ID).Ref(&w.autoPanel).
+			Style(s.Position(s.Absolute), s.Dynamic(func() s.Attr {
+				bounds := size.Get()
+				r := w.autoOverlayRect(p.location, bounds.Width, bounds.Height)
+				return s.Of(s.Left(r.X), s.Top(r.Y), s.Width(r.W), s.Height(r.H))
+			}), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+				s.Shadow(s.BoxShadow{Y: 3, Blur: 12, Color: s.RGBA(0, 0, 0, 0.35)}), s.Overflow(s.Clip)).
+			OnHover(hovered.Set)
+		box.Children(func() {
+			ui.Row().Key("auto-title").Style(s.Width(s.Fill), s.Height(38), s.NoShrink(true),
+				s.Background(s.Palette.Surface), s.Align(s.Center)).Children(func() {
+				ui.ScrollView().Key("auto-title-tab").Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
+					s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+					w.tab(p, func() bool { return true }, false)
+				})
+				w.pinButton(p)
+				w.closeButton(p)
+			})
+			w.dockedContent(p)
+		})
+		keepOpen := func() bool {
+			return w.autoHold.Get() || w.autoRailHot.Get() == p || p.railTab.FocusVisible() ||
+				hovered.Get() || box.FocusWithin() || w.previewing.Get().visible
+		}
+		ui.Watch(keepOpen, func(keep, _ bool) {
+			if keep {
+				return
+			}
+			ui.OnCleanup(c.After(autoHideDelay, func() {
+				if w.autoOpen.Peek() == p && w.drag == nil && !keepOpen() {
+					w.dismissAutoHide()
+				}
+			}))
 		})
 	})
-	if hot || focused || w.autoRailHot || w.autoHold || w.drag != nil {
-		w.autoHideAt = time.Time{}
-	} else if w.autoHideAt.IsZero() {
-		w.autoHideAt = c.Now().Add(autoHideDelay)
-		c.After(autoHideDelay)
-	} else if !c.Now().Before(w.autoHideAt) {
-		w.autoOpen = ""
-		w.autoHold = false
-		w.autoHideAt = time.Time{}
-		c.Invalidate()
-	} else {
-		c.After(w.autoHideAt.Sub(c.Now()))
-	}
 }
 
 func (w *Workspace) autoOverlayRect(edge Location, width, height float32) ui.Rect {
 	var left, right, top, bottom float32
-	if len(w.autoGroup(Left)) != 0 {
+	if len(w.edges[Left].rail.Get()) != 0 {
 		left = autoRailSize
 	}
-	if len(w.autoGroup(Right)) != 0 {
+	if len(w.edges[Right].rail.Get()) != 0 {
 		right = autoRailSize
 	}
-	if len(w.autoGroup(Top)) != 0 {
+	if len(w.edges[Top].rail.Get()) != 0 {
 		top = autoRailSize
 	}
-	if len(w.autoGroup(Bottom)) != 0 {
+	if len(w.edges[Bottom].rail.Get()) != 0 {
 		bottom = autoRailSize
 	}
 	innerW, innerH := max(0, width-left-right), max(0, height-top-bottom)
@@ -179,18 +172,20 @@ func (w *Workspace) autoOverlayRect(edge Location, width, height float32) ui.Rec
 }
 
 func (w *Workspace) observeAutoHideInput(ev ui.InputEvent) {
-	if w.autoOpen == "" || w.drag != nil {
+	p := w.autoOpen.Peek()
+	if p == nil || w.drag != nil {
 		return
 	}
-	if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape ||
-		ev.Kind == ui.InputPointerDown && !contains(w.autoRect, ev.X, ev.Y) && !contains(w.autoTabRect, ev.X, ev.Y) {
-		if ev.Kind == ui.InputKeyDown {
-			w.autoDismissed = w.autoOpen
+	switch ev.Kind {
+	case ui.InputKeyDown:
+		if ev.Key == ui.KeyEscape {
+			w.dismissAutoHide()
 		}
-		w.autoOpen = ""
-		w.autoHold = false
-		w.autoHideAt = time.Time{}
-		w.invalidate()
+	case ui.InputPointerDown:
+		x, y := w.root.LocalToWindow(ev.X, ev.Y)
+		if !contains(w.autoPanel.Bounds(), x, y) && !contains(p.railTab.Bounds(), x, y) {
+			w.dismissAutoHide()
+		}
 	}
 }
 
@@ -198,28 +193,21 @@ func contains(r ui.Rect, x, y float32) bool {
 	return r.W > 0 && r.H > 0 && x >= r.X && y >= r.Y && x < r.X+r.W && y < r.Y+r.H
 }
 
-func (w *Workspace) pinButton(c *ui.Context, p *panelState) {
-	label := "Auto-hide " + p.panel.Title
+func (w *Workspace) pinButton(p *panelState) {
+	label, ink := "Auto-hide "+p.panel.Title, s.Palette.TextMuted
 	if p.autoHide {
-		label = "Pin " + p.panel.Title
+		label, ink = "Pin "+p.panel.Title, s.Palette.Accent
 	}
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key("pin:"+p.panel.ID)).Size(34, 34).Shrink(0).Center().Radius(4).
-		Label(label).Tooltip(label).Cursor(ui.CursorPointer)
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	ink := t.TextMuted
-	if p.autoHide {
-		ink = t.Accent
-	}
-	b.Draw(func(painter *ui.Painter, r ui.Rect) {
-		x, y := r.X+r.W/2, r.Y+r.H/2
-		painter.Line(x-4, y-6, x+4, y-6, 1.5, ink)
-		painter.Line(x-3, y-6, x-2, y, 1.5, ink)
-		painter.Line(x+3, y-6, x+2, y, 1.5, ink)
-		painter.Line(x-4, y+1, x+4, y+1, 1.5, ink)
-		painter.Line(x, y+1, x, y+7, 1.5, ink)
-	})
-	b.OnClick(func() { _ = w.SetAutoHide(p.panel.ID, !p.autoHide) })
+	ui.ButtonBase().Key("pin:"+p.panel.ID).
+		Style(s.Width(34), s.Height(34), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+			s.Radius(4), s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Label(label).Tooltip(label).OnClick(func() { _ = w.SetAutoHide(p.panel.ID, !p.autoHide) }).
+		Draw(func(painter *ui.Painter, r ui.Rect) {
+			x, y := r.X+r.W/2, r.Y+r.H/2
+			painter.Line(x-4, y-6, x+4, y-6, 1.5, ink)
+			painter.Line(x-3, y-6, x-2, y, 1.5, ink)
+			painter.Line(x+3, y-6, x+2, y, 1.5, ink)
+			painter.Line(x-4, y+1, x+4, y+1, 1.5, ink)
+			painter.Line(x, y+1, x, y+7, 1.5, ink)
+		})
 }

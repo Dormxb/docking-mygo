@@ -7,6 +7,7 @@ import (
 	"github.com/Dormxb/docking-mygo/examples/demopanels"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,48 +19,47 @@ type app struct {
 
 func newApp() *app {
 	a := &app{panels: demopanels.New(), theme: ui.DarkTheme()}
-	a.theme.Background = ui.RGB(28, 30, 36)
-	a.theme.Surface = ui.RGB(38, 41, 49)
-	a.theme.SurfaceHover = ui.RGB(53, 57, 67)
-	a.theme.Border = ui.RGB(57, 62, 73)
-	a.theme.Accent = ui.RGB(111, 166, 245)
+	a.theme.Background = s.RGB(28, 30, 36)
+	a.theme.Surface = s.RGB(38, 41, 49)
+	a.theme.SurfaceHover = s.RGB(53, 57, 67)
+	a.theme.Border = s.RGB(57, 62, 73)
+	a.theme.Accent = s.RGB(111, 166, 245)
 	if err := a.panels.Register(&a.dock); err != nil {
 		log.Fatal(err)
 	}
 	return a
 }
 
-func (a *app) view(c *ui.Context) {
+func (a *app) view() {
+	c := ui.Current()
 	c.SetTheme(a.theme)
-	ui.Column(c).Fill().Background(a.theme.Background).Children(func() {
-		ui.Row(c).FillWidth().Height(52).Padding(0, 18).Gap(8).
-			AlignItems(ui.Center).Background(ui.RGB(34, 37, 44)).Children(func() {
-			ui.Text(c, "DOCK").FontSize(14).Bold().TextColor(a.theme.Accent)
-			ui.Text(c, " /  WORKSPACE").FontSize(12).Bold().TextColor(a.theme.TextMuted)
-			ui.Box(c).Grow(1)
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(52), s.NoShrink(true), s.Padding(0, 18),
+			s.Gap(8), s.Align(s.Center), s.Background(s.RGB(34, 37, 44))).Children(func() {
+			ui.Text("DOCK").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
+			ui.Text(" /  WORKSPACE").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+			ui.Box().Style(s.Grow(1))
 			for _, item := range []struct{ id, title string }{
 				{"explorer", "Explorer"}, {"inspector", "Inspector"}, {"output", "Output"},
 			} {
-				button := ui.ButtonBase(c.Key("show:"+item.id)).Padding(7, 10).Radius(5).
-					Label("Show " + item.title).Cursor(ui.CursorPointer)
-				if button.Hovered() {
-					button.Background(a.theme.SurfaceHover)
-				}
-				button.Children(func() { ui.Text(c, item.title).FontSize(12).TextColor(a.theme.Text) })
-				button.OnClick(func() { _ = a.dock.Show(item.id) })
+				ui.ButtonBase().Key("show:"+item.id).Style(s.Padding(7, 10), s.Radius(5),
+					s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover))).
+					Label("Show " + item.title).OnClick(func() { _ = a.dock.Show(item.id) }).
+					Children(func() {
+						ui.Text(item.title).Style(s.FontSize(12), s.TextColor(s.Palette.Text))
+					})
 			}
 		})
-		ui.Box(c).FillWidth().Grow(1).Children(func() { a.dock.View(c, a.central) })
+		ui.Box().Style(s.Width(s.Fill), s.Grow(1)).Children(func() { a.dock.View(a.central) })
 	})
 }
 
-func (a *app) central(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Fill().Center().Gap(12).Background(ui.RGB(23, 25, 30)).Children(func() {
-		ui.Box(c).Size(42, 4).Radius(2).Background(t.Accent)
-		ui.Text(c, "A place for your work.").FontSize(23).Bold().TextColor(t.Text)
-		ui.Text(c, "Drag a panel to an edge or outside the window to float it.").FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, "Drag a divider to resize a docked area.").FontSize(13).TextColor(t.TextMuted)
+func (a *app) central() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Background(s.RGB(23, 25, 30))).Children(func() {
+		ui.Box().Style(s.Width(42), s.Height(4), s.Radius(2), s.Background(s.Palette.Accent))
+		ui.Text("A place for your work.").Style(s.FontSize(23), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+		ui.Text("Drag a panel to an edge or outside the window to float it.").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		ui.Text("Drag a divider to resize a docked area.").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 	})
 }
 

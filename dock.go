@@ -8,7 +8,7 @@ package docking
 import (
 	"errors"
 	"fmt"
-	"time"
+	"slices"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -28,12 +28,12 @@ const (
 func (l Location) valid() bool { return l >= Left && l <= Floating }
 
 // Panel describes an independently supplied view. Its ID must be unique and
-// stable within a workspace. Content is called in the current MyGo build pass.
-// State which must survive docking belongs to the provider, not ui.Element.
+// stable within a workspace. Content builds the panel when it mounts.
+// Keep state that should survive docking in signals owned by the provider.
 type Panel struct {
 	ID      string
 	Title   string
-	Content func(*ui.Context)
+	Content func()
 }
 
 type panelState struct {
@@ -41,7 +41,7 @@ type panelState struct {
 	location Location
 	visible  bool
 	autoHide bool
-	header   ui.Handle
+	railTab  ui.Element
 	window   floatingWindow
 	bounds   mygo.Rectangle // last independent window bounds in screen DIPs
 }
@@ -58,32 +58,38 @@ type dragState struct {
 	opening        bool
 }
 
+type dockEdge struct {
+	tabs     *ui.Signal[[]*panelState]
+	rail     *ui.Signal[[]*panelState]
+	selected *ui.Signal[*panelState]
+	split    *ui.Signal[float32]
+	area     ui.Element
+}
+
+type dragPreview struct {
+	visible bool
+	edge    Location
+}
+
 // Workspace manages panels in one view. Its zero value is ready to use.
 // A Workspace should not be used simultaneously in multiple windows.
 type Workspace struct {
-	panels   []*panelState
-	byID     map[string]*panelState
-	active   map[Location]string
-	shownTab [5]string
+	panels []*panelState
+	byID   map[string]*panelState
+	edges  [Bottom + 1]dockEdge
 
-	left, right, top, bottom float32
-	initialized              bool
-	drag                     *dragState
-	autoOpen                 string
-	autoDismissed            string
-	autoHold                 bool
-	autoHideAt               time.Time
-	autoRect                 ui.Rect
-	autoTabRect              ui.Rect
-	autoRailHot              bool
-	root                     ui.Handle
-	rootBounds               ui.Rect
-	areaBounds               [5]ui.Rect
-	viewSize                 ui.Point
-	measured                 bool
-	zoom                     float32
-	theme                    *ui.Theme
-	host                     workspaceHost
+	drag       *dragState
+	previewing *ui.Signal[dragPreview]
+	liveFloat  *ui.Signal[*panelState]
+
+	autoOpen    *ui.Signal[*panelState]
+	autoRailHot *ui.Signal[*panelState]
+	autoHold    *ui.Signal[bool]
+	autoPanel   ui.Element
+
+	root    ui.Element
+	context *ui.Context
+	host    workspaceHost
 }
 
 // Register adds a panel at its initial location. A panel's ID and content are
@@ -105,22 +111,32 @@ func (w *Workspace) Register(p Panel, at Location) error {
 	s := &panelState{panel: p, location: at, visible: true}
 	w.panels = append(w.panels, s)
 	w.byID[p.ID] = s
-	if at != Floating {
-		w.active[at] = p.ID
-	} else if w.host != nil {
+	w.refreshLayout(s)
+	if at == Floating && w.host != nil {
 		w.scheduleFloat(s)
 	}
 	return nil
 }
 
 func (w *Workspace) init() {
-	if w.initialized {
+	if w.byID != nil {
 		return
 	}
-	w.initialized = true
 	w.byID = make(map[string]*panelState)
-	w.active = make(map[Location]string)
-	w.left, w.right, w.top, w.bottom = 23, 77, 25, 72
+	initialSplit := [...]float32{Left: 23, Right: 77, Top: 25, Bottom: 72}
+	for at := Left; at <= Bottom; at++ {
+		w.edges[at] = dockEdge{
+			tabs:     ui.NewSignalFunc([]*panelState(nil), slices.Equal),
+			rail:     ui.NewSignalFunc([]*panelState(nil), slices.Equal),
+			selected: ui.NewSignal((*panelState)(nil)),
+			split:    ui.NewSignal(initialSplit[at]),
+		}
+	}
+	w.previewing = ui.NewSignal(dragPreview{})
+	w.liveFloat = ui.NewSignal((*panelState)(nil))
+	w.autoOpen = ui.NewSignal((*panelState)(nil))
+	w.autoRailHot = ui.NewSignal((*panelState)(nil))
+	w.autoHold = ui.NewSignal(false)
 }
 
 // Dock moves a registered panel to an edge and shows it.
@@ -146,18 +162,16 @@ func (w *Workspace) move(id string, at Location) error {
 	if w.drag != nil && w.drag.id == id {
 		w.cancelDrag(p)
 	}
-	if w.autoOpen == id {
-		w.autoOpen = ""
-		w.autoHold = false
+	if w.autoOpen.Peek() == p {
+		w.dismissAutoHide()
 	}
 	p.location, p.visible, p.autoHide = at, true, false
 	if at != Floating {
-		w.active[at] = id
 		w.closeFloat(p)
 	} else {
 		w.scheduleFloat(p)
 	}
-	w.invalidate()
+	w.refreshLayout(p)
 	return nil
 }
 
@@ -171,12 +185,11 @@ func (w *Workspace) Close(id string) error {
 		w.cancelDrag(p)
 	}
 	p.visible = false
-	if w.autoOpen == id {
-		w.autoOpen = ""
-		w.autoHold = false
+	if w.autoOpen.Peek() == p {
+		w.dismissAutoHide()
 	}
 	w.closeFloat(p)
-	w.invalidate()
+	w.refreshLayout(nil)
 	return nil
 }
 
@@ -188,8 +201,8 @@ func (w *Workspace) Show(id string) error {
 	}
 	if p.autoHide {
 		p.visible = true
-		w.openAutoHide(p)
-		w.autoHold = true
+		w.refreshLayout(nil)
+		w.openAutoHide(p, true)
 		return nil
 	}
 	return w.move(id, p.location)
@@ -210,16 +223,10 @@ func (w *Workspace) SetAutoHide(id string, enabled bool) error {
 		w.cancelDrag(p)
 	}
 	p.autoHide = enabled
-	w.autoDismissed = ""
-	if w.autoOpen == id {
-		w.autoOpen = ""
-		w.autoHold = false
+	if w.autoOpen.Peek() == p {
+		w.dismissAutoHide()
 	}
-	if !enabled {
-		w.active[p.location] = id
-	}
-	w.autoHideAt = time.Time{}
-	w.invalidate()
+	w.refreshLayout(p)
 	return nil
 }
 
@@ -229,19 +236,19 @@ func (w *Workspace) AutoHidden(id string) bool {
 	return p != nil && p.autoHide
 }
 
-func (w *Workspace) openAutoHide(p *panelState) {
-	if p != nil && p.visible && p.autoHide {
-		changed := w.autoOpen != p.panel.ID
-		w.autoDismissed = ""
-		if changed {
-			w.autoHold = false
-		}
-		w.autoOpen = p.panel.ID
-		w.autoHideAt = time.Time{}
-		if changed {
-			w.invalidate()
-		}
+func (w *Workspace) openAutoHide(p *panelState, hold bool) {
+	if !p.visible || !p.autoHide {
+		return
 	}
+	if w.autoOpen.Peek() != p || hold {
+		w.autoHold.Set(hold)
+	}
+	w.autoOpen.Set(p)
+}
+
+func (w *Workspace) dismissAutoHide() {
+	w.autoOpen.Set(nil)
+	w.autoHold.Set(false)
 }
 
 // Visible reports whether a registered panel is shown.
@@ -259,35 +266,36 @@ func (w *Workspace) LocationOf(id string) (Location, bool) {
 	return p.location, true
 }
 
-func (w *Workspace) group(at Location) []*panelState {
-	var result []*panelState
+// Publish the latest membership and selection for each edge. The slices are
+// replaced so unchanged groups keep their mounted views.
+func (w *Workspace) refreshLayout(activate *panelState) {
+	var tabs, rails [Bottom + 1][]*panelState
 	for _, p := range w.panels {
-		if p.visible && !p.autoHide && p.location == at {
-			result = append(result, p)
+		if !p.visible || p.location == Floating {
+			continue
+		}
+		if p.autoHide {
+			rails[p.location] = append(rails[p.location], p)
+		} else {
+			tabs[p.location] = append(tabs[p.location], p)
 		}
 	}
-	return result
-}
-
-func (w *Workspace) autoGroup(at Location) []*panelState {
-	var result []*panelState
-	for _, p := range w.panels {
-		if p.visible && p.autoHide && p.location == at {
-			result = append(result, p)
+	for at := Left; at <= Bottom; at++ {
+		edge := &w.edges[at]
+		edge.tabs.Set(tabs[at])
+		edge.rail.Set(rails[at])
+		selected := edge.selected.Peek()
+		switch {
+		case slices.Contains(tabs[at], activate):
+			selected = activate
+		case len(tabs[at]) == 0:
+			selected = nil
+		case !slices.Contains(tabs[at], selected):
+			selected = tabs[at][0]
 		}
+		edge.selected.Set(selected)
 	}
-	return result
-}
-
-func (w *Workspace) selected(at Location, group []*panelState) *panelState {
-	for _, p := range group {
-		if p.panel.ID == w.active[at] {
-			return p
-		}
+	if hot := w.autoRailHot.Peek(); hot != nil && (!hot.visible || !hot.autoHide) {
+		w.autoRailHot.Set(nil)
 	}
-	if len(group) == 0 {
-		return nil
-	}
-	w.active[at] = group[0].panel.ID
-	return group[0]
 }

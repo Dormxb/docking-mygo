@@ -19,20 +19,18 @@ type floatingWindow interface {
 	ShowInactive()
 	Focus()
 	Close()
-	Invalidate()
 }
 
 type workspaceHost interface {
 	contentBounds() mygo.Rectangle
-	invalidate()
 	post(func())
-	open(title string, view func(*ui.Context), closed func(floatingWindow, mygo.Rectangle)) floatingWindow
+	open(title string, view func(), closed func(floatingWindow, mygo.Rectangle)) floatingWindow
 }
 
 type mygoHost struct{ window *mygo.Window }
 
 func (h *mygoHost) contentBounds() mygo.Rectangle { return h.window.ContentBounds() }
-func (h *mygoHost) invalidate()                   { h.window.Invalidate() }
+
 func (h *mygoHost) post(fn func()) {
 	h.window.Update(func() {
 		if !h.window.IsDestroyed() {
@@ -41,7 +39,7 @@ func (h *mygoHost) post(fn func()) {
 	})
 }
 
-func (h *mygoHost) open(title string, view func(*ui.Context), closed func(floatingWindow, mygo.Rectangle)) floatingWindow {
+func (h *mygoHost) open(title string, view func(), closed func(floatingWindow, mygo.Rectangle)) floatingWindow {
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: title, Parent: h.window, Hidden: true, SkipTaskbar: true,
 		Width: 320, Height: 240, MinWidth: 220, MinHeight: 140,
@@ -69,7 +67,10 @@ func (w *Workspace) AttachWindow(window *mygo.Window) error {
 	window.OnClosed(func() {
 		if w.host == host {
 			w.host = nil
-			w.drag = nil
+			w.context = nil
+			w.endDrag()
+			w.dismissAutoHide()
+			w.autoRailHot.Set(nil)
 			for _, p := range w.panels {
 				p.window = nil
 			}
@@ -85,12 +86,6 @@ func (w *Workspace) attach(host workspaceHost) {
 		if p.visible && p.location == Floating {
 			w.scheduleFloat(p)
 		}
-	}
-}
-
-func (w *Workspace) invalidate() {
-	if w.host != nil {
-		w.host.invalidate()
 	}
 }
 
@@ -117,12 +112,11 @@ func (w *Workspace) scheduleFloat(p *panelState) {
 			bounds = mygo.Rectangle{X: owner.X + 120, Y: owner.Y + 95, Width: 320, Height: 240}
 		}
 		w.openFloat(host, p, bounds, false)
-		w.invalidate()
 	})
 }
 
 func (w *Workspace) openFloat(host workspaceHost, p *panelState, bounds mygo.Rectangle, inactive bool) {
-	win := host.open(p.panel.Title, func(c *ui.Context) { w.floatingView(c, p) }, func(closed floatingWindow, bounds mygo.Rectangle) {
+	win := host.open(p.panel.Title, func() { w.floatingView(p) }, func(closed floatingWindow, bounds mygo.Rectangle) {
 		if p.window != closed {
 			return
 		}
@@ -130,17 +124,17 @@ func (w *Workspace) openFloat(host workspaceHost, p *panelState, bounds mygo.Rec
 		if w.drag != nil && !w.drag.native && w.drag.id == p.panel.ID {
 			// The temporary drag window closed before the gesture completed.
 			p.bounds = w.drag.previousBounds
-			w.drag = nil
+			w.endDrag()
 		} else {
 			if bounds.Width > 0 && bounds.Height > 0 {
 				p.bounds = bounds
 			}
 			p.visible = false
 			if w.drag != nil && w.drag.id == p.panel.ID {
-				w.drag = nil
+				w.endDrag()
 			}
+			w.refreshLayout(nil)
 		}
-		w.invalidate()
 	})
 	p.window = win
 	win.SetBounds(bounds)
@@ -164,9 +158,9 @@ func (w *Workspace) beginLiveFloat(p *panelState, d *dragState) {
 			return
 		}
 		bounds := w.floatBounds(p, d.point, d.grab)
+		w.liveFloat.Set(p)
 		w.openFloat(host, p, bounds, true)
 		w.moveLiveFloat(p, d)
-		w.invalidate()
 	})
 }
 
@@ -200,10 +194,7 @@ func (w *Workspace) workspaceToScreen(point ui.Point) ui.Point {
 		return point
 	}
 	owner := w.host.contentBounds()
-	z := w.zoom
-	if z <= 0 {
-		z = 1
-	}
+	z := w.zoom()
 	bounds := w.workspaceBounds()
 	return ui.Point{X: float32(owner.X) + (bounds.X+point.X)*z,
 		Y: float32(owner.Y) + (bounds.Y+point.Y)*z}
@@ -214,17 +205,21 @@ func (w *Workspace) screenToWorkspace(point ui.Point) ui.Point {
 		return point
 	}
 	owner := w.host.contentBounds()
-	z := w.zoom
-	if z <= 0 {
-		z = 1
-	}
+	z := w.zoom()
 	bounds := w.workspaceBounds()
 	return ui.Point{X: (point.X-float32(owner.X))/z - bounds.X,
 		Y: (point.Y-float32(owner.Y))/z - bounds.Y}
 }
 
 func (w *Workspace) workspaceBounds() ui.Rect {
-	return w.rootBounds
+	return w.root.Bounds()
+}
+
+func (w *Workspace) zoom() float32 {
+	if w.context != nil {
+		return w.context.Zoom()
+	}
+	return 1
 }
 
 func (w *Workspace) floatAt(p *panelState, point, grab ui.Point) error {
@@ -237,10 +232,7 @@ func (w *Workspace) floatAt(p *panelState, point, grab ui.Point) error {
 
 func (w *Workspace) floatBounds(p *panelState, point, grab ui.Point) mygo.Rectangle {
 	screen := w.workspaceToScreen(point)
-	z := w.zoom
-	if z <= 0 {
-		z = 1
-	}
+	z := w.zoom()
 	width, height := p.bounds.Width, p.bounds.Height
 	if width <= 0 || height <= 0 {
 		width, height = 320, 240

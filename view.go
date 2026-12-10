@@ -3,228 +3,198 @@ package docking
 import (
 	"math"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // View draws the workspace and the application's central content. Embed it in
 // a MyGo view; it fills the space its parent gives it. Panel and central
-// callbacks should build their contents within the current parent.
-func (w *Workspace) View(c *ui.Context, central func(*ui.Context)) {
+// callbacks build their contents within the current parent.
+func (w *Workspace) View(central func()) {
 	w.init()
-	root := ui.Box(c.Key(w)).Fill().Clip().Background(c.Theme().Background).Bind(&w.root).
+	w.context = ui.Current()
+	w.root = ui.Box().Key(w).Style(s.Width(s.Fill), s.Height(s.Fill),
+		s.Overflow(s.Clip), s.Background(s.Palette.Background)).
 		ObserveInput(w.observeAutoHideInput)
-	bounds := root.Bounds()
-	if bounds.W > 0 && bounds.H > 0 {
-		w.rootBounds = bounds
-	}
-	width, height := c.Size()
-	viewSize := ui.Point{X: width, Y: height}
-	if !w.measured || w.viewSize != viewSize || w.zoom != c.Zoom() {
-		// Bounds are from the previous frame. After first layout or a resize,
-		// build once more so a floating window sees the committed geometry.
-		w.measured, w.viewSize = true, viewSize
-		c.Invalidate()
-	}
-	w.zoom = c.Zoom()
-	theme := *c.Theme()
-	w.theme = &theme
-	root.Children(func() {
-		w.autoRailHot = false
-		w.autoLayout(c, central, bounds)
-		w.autoOverlay(c, bounds)
-		w.preview(c, bounds)
+	w.root.Children(func() {
+		w.autoLayout(central)
+		w.autoOverlay()
+		w.preview()
 	})
 }
 
-func (w *Workspace) topLayout(c *ui.Context, central func(*ui.Context), r ui.Rect) {
-	if len(w.group(Top)) == 0 {
-		w.shownTab[Top] = ""
-		w.bottomLayout(c, central, r)
-		return
-	}
-	ui.SplitVerticalPercent(c.Key("dock-top"), &w.top,
-		func() { w.docked(c, Top, r) },
-		func() { w.bottomLayout(c, central, r) }).Fill()
+func (w *Workspace) dockLayout(central func()) {
+	w.splitDock(Top, func() {
+		w.splitDock(Bottom, func() {
+			w.splitDock(Left, func() {
+				w.splitDock(Right, func() {
+					ui.Box().Key("central").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).
+						Children(func() {
+							if central != nil {
+								central()
+							}
+						})
+				})
+			})
+		})
+	})
 }
 
-func (w *Workspace) bottomLayout(c *ui.Context, central func(*ui.Context), r ui.Rect) {
-	if len(w.group(Bottom)) == 0 {
-		w.shownTab[Bottom] = ""
-		w.leftLayout(c, central, r)
-		return
-	}
-	ui.SplitVerticalPercent(c.Key("dock-bottom"), &w.bottom,
-		func() { w.leftLayout(c, central, r) },
-		func() { w.docked(c, Bottom, r) }).Fill()
-}
-
-func (w *Workspace) leftLayout(c *ui.Context, central func(*ui.Context), r ui.Rect) {
-	if len(w.group(Left)) == 0 {
-		w.shownTab[Left] = ""
-		w.rightLayout(c, central, r)
-		return
-	}
-	ui.SplitPercent(c.Key("dock-left"), &w.left,
-		func() { w.docked(c, Left, r) },
-		func() { w.rightLayout(c, central, r) }).Fill()
-}
-
-func (w *Workspace) rightLayout(c *ui.Context, central func(*ui.Context), r ui.Rect) {
-	if len(w.group(Right)) == 0 {
-		w.shownTab[Right] = ""
-		w.central(c, central)
-		return
-	}
-	ui.SplitPercent(c.Key("dock-right"), &w.right,
-		func() { w.central(c, central) },
-		func() { w.docked(c, Right, r) }).Fill()
-}
-
-func (w *Workspace) central(c *ui.Context, central func(*ui.Context)) {
-	ui.Box(c.Key("central")).Fill().Clip().Children(func() {
-		if central != nil {
-			central(c)
+func (w *Workspace) splitDock(at Location, inner func()) {
+	edge := &w.edges[at]
+	ui.Show(func() bool { return len(edge.tabs.Get()) != 0 }, func() {
+		first, second := func() { w.docked(edge) }, inner
+		if at == Right || at == Bottom {
+			first, second = second, first
 		}
-	})
+		split := ui.SplitPercent
+		if at == Top || at == Bottom {
+			split = ui.SplitVerticalPercent
+		}
+		split(edge.split, first, second).Style(s.Width(s.Fill), s.Height(s.Fill))
+	}, inner)
 }
 
-func (w *Workspace) docked(c *ui.Context, at Location, root ui.Rect) {
-	group := w.group(at)
-	selected := w.selected(at, group)
-	if selected == nil {
-		return
-	}
-	revealSelected := w.shownTab[at] != selected.panel.ID
-	w.shownTab[at] = selected.panel.ID
-	t := c.Theme()
-	area := ui.Column(c.Key("dock-group")).Fill().Background(t.Background).Clip()
-	if r := area.Bounds(); r.W > 0 && r.H > 0 {
-		w.areaBounds[at] = ui.Rect{X: r.X - root.X, Y: r.Y - root.Y, W: r.W, H: r.H}
-	}
-	area.Children(func() {
-		ui.Row(c.Key("tabs")).FillWidth().Height(38).Background(t.Surface).AlignItems(ui.Center).Children(func() {
-			ui.ScrollHorizontal(c.Key("dock-tabs")).Grow(1).Shrink(1).MinWidth(0).FillHeight().KeepScrollbars(true).Children(func() {
-				for _, p := range group {
-					w.tab(c, p, root, p == selected, revealSelected && p == selected)
+func (w *Workspace) docked(edge *dockEdge) {
+	ui.Column().Key("dock-group").Style(s.Width(s.Fill), s.Height(s.Fill),
+		s.Background(s.Palette.Background), s.Overflow(s.Clip)).Ref(&edge.area).Children(func() {
+		ui.Row().Key("tabs").Style(s.Width(s.Fill), s.Height(38), s.NoShrink(true),
+			s.Background(s.Palette.Surface), s.Align(s.Center)).Children(func() {
+			ui.ScrollView().Key("dock-tabs").Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
+				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Height(s.Fill)).KeepScrollbars(true).
+				Children(func() {
+					ui.For(edge.tabs, panelID, func(p *panelState) {
+						w.tab(p, func() bool { return edge.selected.Get() == p }, true)
+					})
+				})
+			ui.DynamicOn(edge.selected.Get, func(p *panelState) {
+				if p != nil {
+					w.pinButton(p)
+					w.closeButton(p)
 				}
 			})
-			w.pinButton(c, selected)
-			w.closeButton(c, selected)
 		})
-		ui.Scroll(c.Key("panel-content:" + selected.panel.ID)).FillWidth().Grow(1).Children(func() {
-			if w.drag == nil || w.drag.native || w.drag.id != selected.panel.ID || selected.window == nil {
-				selected.panel.Content(c)
+		ui.DynamicOn(edge.selected.Get, func(p *panelState) {
+			if p != nil {
+				w.dockedContent(p)
 			}
 		})
 	})
 }
 
-func (w *Workspace) tab(c *ui.Context, p *panelState, root ui.Rect, selected, reveal bool) {
-	t := c.Theme()
-	tab := ui.Row(c.Key("panel-tab:"+p.panel.ID)).Height(38).Shrink(0).Padding(0, 13).
-		AlignItems(ui.Center).Cursor(ui.CursorPointer).Focusable().Role(ui.RoleButton).
-		Label(p.panel.Title).Description(panelHelp).Tooltip(panelHelp)
-	if selected {
-		tab.Background(t.Background)
-	}
+func panelID(p *panelState) string { return p.panel.ID }
+
+func (w *Workspace) dockedContent(p *panelState) {
+	ui.ScrollView().Key("panel-content:"+p.panel.ID).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).
+		Children(func() {
+			ui.Show(func() bool { return w.liveFloat.Get() != p }, p.panel.Content)
+		})
+}
+
+func (w *Workspace) tab(p *panelState, selected func() bool, reveal bool) {
+	tab := ui.Row().Key("panel-tab:"+p.panel.ID).
+		Style(s.Height(38), s.NoShrink(true), s.Padding(0, 13), s.Align(s.Center),
+			s.Cursor(s.CursorPointer), s.Background(func() s.Color {
+				if selected() {
+					return s.Palette.Background
+				}
+				return s.Transparent
+			}), s.Opacity(func() float32 {
+				if w.liveFloat.Get() == p {
+					return 0.55
+				}
+				return 1
+			})).
+		Focusable().Role(ui.RoleButton).Label(p.panel.Title).Description(panelHelp).Tooltip(panelHelp).
+		OnKey(func(ev ui.KeyEvent) bool { return w.panelKey(p, ev) }).
+		OnPointer(func(ev ui.PointerEvent) { w.pointer(p, ev) })
 	if reveal {
-		tab.ScrollIntoView()
+		ui.Watch(selected, func(active, _ bool) {
+			if active {
+				tab.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			}
+		})
 	}
-	if w.drag != nil && !w.drag.native && w.drag.id == p.panel.ID && p.window != nil {
-		tab.Opacity(0.55)
-	}
-	tab.Bind(&p.header).HandleInput(func(ev ui.InputEvent) bool {
-		return w.pointer(p, w.root.Bounds(c), p.header.Bounds(c), ev)
-	})
 	tab.Children(func() {
-		text := ui.Text(c, p.panel.Title).FontSize(13)
-		if selected {
-			text.TextColor(t.Text).Bold()
-		} else {
-			text.TextColor(t.TextMuted)
-		}
+		ui.Text(p.panel.Title).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted),
+			s.Dynamic(func() s.Attr {
+				if selected() {
+					return s.Of(s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+				}
+				return s.Attr{}
+			}))
 	})
 }
 
-func (w *Workspace) floatingView(c *ui.Context, p *panelState) {
-	if w.theme != nil {
-		c.SetTheme(w.theme)
+func (w *Workspace) floatingView(p *panelState) {
+	c := ui.Current()
+	if owner := w.context; owner != nil {
+		ui.Watch(owner.Theme, func(theme, _ *ui.Theme) { c.SetTheme(theme) })
+		ui.Watch(owner.Zoom, func(zoom, _ float32) { c.SetZoom(zoom) })
 	}
-	if w.zoom > 0 {
-		c.SetZoom(w.zoom)
-	}
-	t := c.Theme()
-	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		ui.Row(c.Key("titlebar")).FillWidth().Height(38).Background(t.Surface).AlignItems(ui.Center).Children(func() {
-			header := ui.Row(c.Key("panel-tab:"+p.panel.ID)).Grow(1).Height(38).Padding(0, 13).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Focusable().Role(ui.RoleButton).
-				Label(p.panel.Title).Description(panelHelp).Tooltip(panelHelp)
-			header.Bind(&p.header).HandleInput(func(ev ui.InputEvent) bool {
-				return w.floatingPointer(c, p, ev)
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).
+		Children(func() {
+			ui.Row().Key("titlebar").Style(s.Width(s.Fill), s.Height(38), s.NoShrink(true),
+				s.Background(s.Palette.Surface), s.Align(s.Center)).Children(func() {
+				ui.Row().Key("panel-tab:"+p.panel.ID).
+					Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Height(38),
+						s.Padding(0, 13), s.Align(s.Center), s.Cursor(s.CursorPointer)).
+					Focusable().Role(ui.RoleButton).Label(p.panel.Title).Description(panelHelp).Tooltip(panelHelp).
+					OnKey(func(ev ui.KeyEvent) bool { return w.panelKey(p, ev) }).
+					OnPointer(func(ev ui.PointerEvent) { w.floatingPointer(c, p, ev) }).
+					Children(func() {
+						ui.Text(p.panel.Title).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+					})
+				w.closeButton(p)
 			})
-			header.Children(func() { ui.Text(c, p.panel.Title).FontSize(13).Bold().TextColor(t.Text) })
-			w.closeButton(c, p)
+			ui.ScrollView().Key("panel-content:"+p.panel.ID).
+				Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(p.panel.Content)
 		})
-		ui.Scroll(c.Key("panel-content:" + p.panel.ID)).FillWidth().Grow(1).Children(func() { p.panel.Content(c) })
-	})
 }
 
 const panelHelp = "Drag to move. Ctrl/Command+Shift+arrow docks; Ctrl/Command+Shift+F floats."
 
-func (w *Workspace) closeButton(c *ui.Context, p *panelState) {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key("close:"+p.panel.ID)).Size(34, 34).Shrink(0).Center().Radius(4).
-		Label("Close " + p.panel.Title).Cursor(ui.CursorPointer)
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	b.Children(func() { ui.Text(c, "×").FontSize(18).TextColor(t.TextMuted) })
-	b.OnClick(func() { _ = w.Close(p.panel.ID) })
+func (w *Workspace) closeButton(p *panelState) {
+	ui.ButtonBase().Key("close:"+p.panel.ID).Style(s.Width(34), s.Height(34), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Label("Close " + p.panel.Title).OnClick(func() { _ = w.Close(p.panel.ID) }).
+		Children(func() { ui.Text("×").Style(s.FontSize(18), s.TextColor(s.Palette.TextMuted)) })
 }
 
-func (w *Workspace) pointer(p *panelState, root, header ui.Rect, ev ui.InputEvent) bool {
-	if root.W > 0 && root.H > 0 {
-		w.rootBounds = root
+func (w *Workspace) pointer(p *panelState, ev ui.PointerEvent) {
+	root := w.workspaceBounds()
+	point := ui.Point{X: ev.Window.X - root.X, Y: ev.Window.Y - root.Y}
+	if ev.Kind == ui.PointerPress {
+		if ev.Button == 0 && w.drag == nil {
+			w.drag = &dragState{id: p.panel.ID, start: point, point: point,
+				grab: ui.Point{X: ev.X, Y: ev.Y}, previousBounds: p.bounds}
+		}
+		return
 	}
-	point := ui.Point{X: header.X - root.X + ev.X, Y: header.Y - root.Y + ev.Y}
+	d := w.drag
+	if d == nil || d.native || d.id != p.panel.ID {
+		return
+	}
 	switch ev.Kind {
-	case ui.InputKeyDown:
-		return w.panelKey(p, ev)
-	case ui.InputPointerDown:
-		if ev.Button != 0 || w.drag != nil {
-			return false
-		}
-		w.drag = &dragState{id: p.panel.ID, start: point, point: point,
-			grab: ui.Point{X: ev.X, Y: ev.Y}, previousBounds: p.bounds}
-		return true
-	case ui.InputPointerMove:
-		if w.drag == nil || w.drag.id != p.panel.ID {
-			return false
-		}
-		d := w.drag
+	case ui.PointerMove:
 		d.point = point
 		dx, dy := point.X-d.start.X, point.Y-d.start.Y
 		if dx*dx+dy*dy >= 25 {
 			d.moved = true
 		}
 		if d.moved {
+			w.updatePreview(point, root)
 			w.beginLiveFloat(p, d)
 			w.moveLiveFloat(p, d)
 		}
-		return true
-	case ui.InputPointerUp:
-		if w.drag == nil || w.drag.id != p.panel.ID {
-			return false
-		}
-		d := w.drag
-		if ev.Canceled {
-			w.cancelDrag(p)
-			return true
-		}
-		w.drag = nil
+	case ui.PointerCancel:
+		w.cancelDrag(p)
+	case ui.PointerRelease:
+		w.endDrag()
 		if !d.moved {
-			w.active[p.location] = p.panel.ID
-			return true
+			w.selectPanel(p)
+			return
 		}
 		if edge := edgeAt(point, root.W, root.H); edge != 0 {
 			_ = w.Dock(p.panel.ID, edge)
@@ -236,12 +206,16 @@ func (w *Workspace) pointer(p *panelState, root, header ui.Rect, ev ui.InputEven
 		} else {
 			_ = w.floatAt(p, point, d.grab)
 		}
-		return true
 	}
-	return false
 }
 
-func (w *Workspace) panelKey(p *panelState, ev ui.InputEvent) bool {
+func (w *Workspace) selectPanel(p *panelState) {
+	if p.location != Floating && !p.autoHide {
+		w.edges[p.location].selected.Set(p)
+	}
+}
+
+func (w *Workspace) panelKey(p *panelState, ev ui.KeyEvent) bool {
 	if ev.Key == ui.KeyEscape && w.drag != nil && w.drag.id == p.panel.ID {
 		w.cancelDrag(p)
 		return true
@@ -267,12 +241,16 @@ func (w *Workspace) panelKey(p *panelState, ev ui.InputEvent) bool {
 		}
 	}
 	if ev.Key == ui.KeyEnter || ev.Key == ui.KeySpace {
-		if p.location != Floating {
-			w.active[p.location] = p.panel.ID
-		}
+		w.selectPanel(p)
 		return true
 	}
 	return false
+}
+
+func (w *Workspace) endDrag() {
+	w.drag = nil
+	w.previewing.Set(dragPreview{})
+	w.liveFloat.Set(nil)
 }
 
 func (w *Workspace) cancelDrag(p *panelState) {
@@ -280,67 +258,50 @@ func (w *Workspace) cancelDrag(p *panelState) {
 	if d == nil || d.id != p.panel.ID {
 		return
 	}
-	w.drag = nil
+	w.endDrag()
 	if d.native && p.window != nil {
 		p.window.SetPosition(d.originalBounds.X, d.originalBounds.Y)
 	} else if !d.native {
 		w.closeFloat(p)
 		p.bounds = d.previousBounds
 	}
-	w.invalidate()
 }
 
-func (w *Workspace) floatingPointer(c *ui.Context, p *panelState, ev ui.InputEvent) bool {
+func (w *Workspace) floatingPointer(c *ui.Context, p *panelState, ev ui.PointerEvent) {
 	if p.window == nil || w.host == nil {
-		return false
-	}
-	if ev.Kind == ui.InputKeyDown {
-		return w.panelKey(p, ev)
+		return
 	}
 	content := p.window.ContentBounds()
-	header := p.header.Bounds(c)
 	z := c.Zoom()
-	if z <= 0 {
-		z = 1
+	screen := ui.Point{X: float32(content.X) + ev.Window.X*z,
+		Y: float32(content.Y) + ev.Window.Y*z}
+	if ev.Kind == ui.PointerPress {
+		if ev.Button == 0 && w.drag == nil {
+			w.drag = &dragState{id: p.panel.ID, native: true, screenStart: screen,
+				point: w.screenToWorkspace(screen), originalBounds: p.window.Bounds()}
+		}
+		return
 	}
-	screen := ui.Point{X: float32(content.X) + (header.X+ev.X)*z,
-		Y: float32(content.Y) + (header.Y+ev.Y)*z}
+	d := w.drag
+	if d == nil || !d.native || d.id != p.panel.ID {
+		return
+	}
 	switch ev.Kind {
-	case ui.InputPointerDown:
-		if ev.Button != 0 || w.drag != nil {
-			return false
-		}
-		w.drag = &dragState{id: p.panel.ID, native: true, screenStart: screen,
-			point: w.screenToWorkspace(screen), originalBounds: p.window.Bounds()}
-		// Refresh the owner's measured workspace if its surrounding layout
-		// changed while this independent window was in front.
-		w.invalidate()
-		return true
-	case ui.InputPointerMove:
-		if w.drag == nil || !w.drag.native || w.drag.id != p.panel.ID {
-			return false
-		}
-		d := w.drag
+	case ui.PointerMove:
 		dx, dy := screen.X-d.screenStart.X, screen.Y-d.screenStart.Y
 		if dx*dx+dy*dy >= 25 {
 			d.moved = true
 		}
 		if d.moved {
-			p.window.SetPosition(d.originalBounds.X+int(math.Round(float64(dx))), d.originalBounds.Y+int(math.Round(float64(dy))))
+			p.window.SetPosition(d.originalBounds.X+int(math.Round(float64(dx))),
+				d.originalBounds.Y+int(math.Round(float64(dy))))
 			d.point = w.screenToWorkspace(screen)
-			w.invalidate()
+			w.updatePreview(d.point, w.workspaceBounds())
 		}
-		return true
-	case ui.InputPointerUp:
-		if w.drag == nil || !w.drag.native || w.drag.id != p.panel.ID {
-			return false
-		}
-		d := w.drag
-		if ev.Canceled {
-			w.cancelDrag(p)
-			return true
-		}
-		w.drag = nil
+	case ui.PointerCancel:
+		w.cancelDrag(p)
+	case ui.PointerRelease:
+		w.endDrag()
 		if d.moved {
 			p.bounds = p.window.Bounds()
 			point := w.screenToWorkspace(screen)
@@ -349,10 +310,7 @@ func (w *Workspace) floatingPointer(c *ui.Context, p *panelState, ev ui.InputEve
 				_ = w.Dock(p.panel.ID, edge)
 			}
 		}
-		w.invalidate()
-		return true
 	}
-	return false
 }
 
 func edgeAt(p ui.Point, width, height float32) Location {
@@ -375,51 +333,68 @@ func edgeAt(p ui.Point, width, height float32) Location {
 	return best
 }
 
-func (w *Workspace) preview(c *ui.Context, root ui.Rect) {
-	if w.drag == nil || !w.drag.moved {
-		return
-	}
-	edge := edgeAt(w.drag.point, root.W, root.H)
-	t := c.Theme()
-	if edge != 0 {
-		r := w.previewArea(edge, root)
-		ui.Box(c.Key("dock-preview")).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).
-			Background(t.Accent.Alpha(0.27)).Border(2, t.Accent).
-			IgnoreInput(true).AccessHidden(true)
-	}
-	const size, inset = float32(44), float32(12)
-	for _, target := range []struct {
-		edge Location
-		x, y float32
-		icon string
-	}{
-		{Left, inset, (root.H - size) / 2, "←"},
-		{Right, root.W - size - inset, (root.H - size) / 2, "→"},
-		{Top, (root.W - size) / 2, inset, "↑"},
-		{Bottom, (root.W - size) / 2, root.H - size - inset, "↓"},
-	} {
-		active := edge == target.edge
-		bg, ink := t.Surface, t.Accent
-		if active {
-			bg, ink = t.Accent, t.AccentText
+func (w *Workspace) updatePreview(point ui.Point, root ui.Rect) {
+	w.previewing.Set(dragPreview{visible: true, edge: edgeAt(point, root.W, root.H)})
+}
+
+func (w *Workspace) preview() {
+	size := w.root.Size()
+	ui.Dynamic(func() {
+		preview := w.previewing.Get()
+		if !preview.visible {
+			return
 		}
-		ui.Box(c.Key("dock-target:"+target.icon)).Absolute().Left(max(0, target.x)).Top(max(0, target.y)).
-			Size(size, size).Center().Radius(8).Background(bg).Border(2, t.Accent).
-			Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.3)).IgnoreInput(true).AccessHidden(true).
-			Children(func() { ui.Text(c, target.icon).FontSize(23).Bold().TextColor(ink) })
-	}
+		bounds := size.Get()
+		root := ui.Rect{W: bounds.Width, H: bounds.Height}
+		if preview.edge != 0 {
+			r := w.previewArea(preview.edge, root)
+			ui.Box().Key("dock-preview").Style(s.Position(s.Absolute), s.Left(r.X), s.Top(r.Y),
+				s.Width(r.W), s.Height(r.H), s.Background(s.Palette.Accent.Alpha(0.27)),
+				s.BorderWidth(2), s.BorderColor(s.Palette.Accent)).
+				IgnoreInput(true).AccessHidden(true)
+		}
+		const size, inset = float32(44), float32(12)
+		for _, target := range []struct {
+			edge Location
+			x, y float32
+			icon string
+		}{
+			{Left, inset, (root.H - size) / 2, "←"},
+			{Right, root.W - size - inset, (root.H - size) / 2, "→"},
+			{Top, (root.W - size) / 2, inset, "↑"},
+			{Bottom, (root.W - size) / 2, root.H - size - inset, "↓"},
+		} {
+			bg, ink := s.Palette.Surface, s.Palette.Accent
+			if preview.edge == target.edge {
+				bg, ink = s.Palette.Accent, s.Palette.AccentText
+			}
+			ui.Box().Key("dock-target:"+target.icon).
+				Style(s.Position(s.Absolute), s.Left(max(0, target.x)), s.Top(max(0, target.y)),
+					s.Width(size), s.Height(size), s.Align(s.Center), s.Justify(s.Center), s.Radius(8),
+					s.Background(bg), s.BorderWidth(2), s.BorderColor(s.Palette.Accent),
+					s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.3)})).
+				IgnoreInput(true).AccessHidden(true).Children(func() {
+				ui.Text(target.icon).Style(s.FontSize(23), s.FontWeight(s.Bold), s.TextColor(ink))
+			})
+		}
+	})
+}
+
+func (w *Workspace) dockAreaBounds(edge Location) ui.Rect {
+	area, root := w.edges[edge].area.Bounds(), w.workspaceBounds()
+	return ui.Rect{X: area.X - root.X, Y: area.Y - root.Y, W: area.W, H: area.H}
 }
 
 func (w *Workspace) previewArea(edge Location, root ui.Rect) ui.Rect {
-	if r := w.areaBounds[edge]; len(w.group(edge)) > 0 && r.W > 0 && r.H > 0 {
+	if r := w.dockAreaBounds(edge); len(w.edges[edge].tabs.Peek()) != 0 && r.W > 0 && r.H > 0 {
 		return r
 	}
 	r := ui.Rect{W: root.W, H: root.H}
 	if edge == Left || edge == Right {
-		if top := w.areaBounds[Top]; len(w.group(Top)) > 0 && top.H > 0 {
+		if top := w.dockAreaBounds(Top); top.H > 0 {
 			r.Y = min(root.H, top.Y+top.H)
 		}
-		if bottom := w.areaBounds[Bottom]; len(w.group(Bottom)) > 0 && bottom.H > 0 {
+		if bottom := w.dockAreaBounds(Bottom); bottom.H > 0 {
 			r.H = max(0, bottom.Y-r.Y)
 		} else {
 			r.H = max(0, root.H-r.Y)
