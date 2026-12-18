@@ -6,7 +6,7 @@
 
 ### 1. 安装依赖
 
-需要 Go 1.27.3 或更新版本。`beta` 分支使用 MyGo `v1.0.0-beta.13`。在宿主项目的 `go.mod` 所在目录执行以下命令安装：
+需要 Go 1.27.3 或更新版本。`beta` 分支使用 MyGo `v1.0.0-beta.14`。在宿主项目的 `go.mod` 所在目录执行以下命令安装：
 
 ```sh
 go get github.com/Dormxb/docking-mygo@beta
