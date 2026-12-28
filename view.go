@@ -23,38 +23,6 @@ func (w *Workspace) View(central func()) {
 	})
 }
 
-func (w *Workspace) dockLayout(central func()) {
-	w.splitDock(Top, func() {
-		w.splitDock(Bottom, func() {
-			w.splitDock(Left, func() {
-				w.splitDock(Right, func() {
-					ui.Box().Key("central").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).
-						Children(func() {
-							if central != nil {
-								central()
-							}
-						})
-				})
-			})
-		})
-	})
-}
-
-func (w *Workspace) splitDock(at Location, inner func()) {
-	edge := &w.edges[at]
-	ui.Show(func() bool { return len(edge.tabs.Get()) != 0 }, func() {
-		first, second := func() { w.docked(edge) }, inner
-		if at == Right || at == Bottom {
-			first, second = second, first
-		}
-		split := ui.SplitPercent
-		if at == Top || at == Bottom {
-			split = ui.SplitVerticalPercent
-		}
-		split(edge.split, first, second).Style(s.Width(s.Fill), s.Height(s.Fill))
-	}, inner)
-}
-
 func (w *Workspace) docked(edge *dockEdge) {
 	ui.Column().Key("dock-group").Style(s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(s.Palette.Background), s.Overflow(s.Clip)).Ref(&edge.area).Children(func() {
@@ -116,13 +84,22 @@ func (w *Workspace) tab(p *panelState, selected func() bool, reveal bool) {
 		})
 	}
 	tab.Children(func() {
-		ui.Text(p.panel.Title).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted),
-			s.Dynamic(func() s.Attr {
+		// Both weights size the stack using the inherited font. The tab names itself.
+		hideTitle := s.Opacity(0)
+		ui.ZStack().Style(s.FontSize(13), s.Justify(s.Start)).Children(func() {
+			ui.Text(p.panel.Title).Style(s.TextColor(s.Palette.TextMuted), s.Dynamic(func() s.Attr {
 				if selected() {
-					return s.Of(s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+					return hideTitle
 				}
 				return s.Attr{}
-			}))
+			})).AccessHidden(true)
+			ui.Text(p.panel.Title).Style(s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.Dynamic(func() s.Attr {
+				if !selected() {
+					return hideTitle
+				}
+				return s.Attr{}
+			})).AccessHidden(true)
+		})
 	})
 }
 
@@ -331,83 +308,4 @@ func edgeAt(p ui.Point, width, height float32) Location {
 		}
 	}
 	return best
-}
-
-func (w *Workspace) updatePreview(point ui.Point, root ui.Rect) {
-	w.previewing.Set(dragPreview{visible: true, edge: edgeAt(point, root.W, root.H)})
-}
-
-func (w *Workspace) preview() {
-	size := w.root.Size()
-	ui.Dynamic(func() {
-		preview := w.previewing.Get()
-		if !preview.visible {
-			return
-		}
-		bounds := size.Get()
-		root := ui.Rect{W: bounds.Width, H: bounds.Height}
-		if preview.edge != 0 {
-			r := w.previewArea(preview.edge, root)
-			ui.Box().Key("dock-preview").Style(s.Position(s.Absolute), s.Left(r.X), s.Top(r.Y),
-				s.Width(r.W), s.Height(r.H), s.Background(s.Palette.Accent.Alpha(0.27)),
-				s.BorderWidth(2), s.BorderColor(s.Palette.Accent)).
-				IgnoreInput(true).AccessHidden(true)
-		}
-		const size, inset = float32(44), float32(12)
-		for _, target := range []struct {
-			edge Location
-			x, y float32
-			icon string
-		}{
-			{Left, inset, (root.H - size) / 2, "←"},
-			{Right, root.W - size - inset, (root.H - size) / 2, "→"},
-			{Top, (root.W - size) / 2, inset, "↑"},
-			{Bottom, (root.W - size) / 2, root.H - size - inset, "↓"},
-		} {
-			bg, ink := s.Palette.Surface, s.Palette.Accent
-			if preview.edge == target.edge {
-				bg, ink = s.Palette.Accent, s.Palette.AccentText
-			}
-			ui.Box().Key("dock-target:"+target.icon).
-				Style(s.Position(s.Absolute), s.Left(max(0, target.x)), s.Top(max(0, target.y)),
-					s.Width(size), s.Height(size), s.Align(s.Center), s.Justify(s.Center), s.Radius(8),
-					s.Background(bg), s.BorderWidth(2), s.BorderColor(s.Palette.Accent),
-					s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.3)})).
-				IgnoreInput(true).AccessHidden(true).Children(func() {
-				ui.Text(target.icon).Style(s.FontSize(23), s.FontWeight(s.Bold), s.TextColor(ink))
-			})
-		}
-	})
-}
-
-func (w *Workspace) dockAreaBounds(edge Location) ui.Rect {
-	area, root := w.edges[edge].area.Bounds(), w.workspaceBounds()
-	return ui.Rect{X: area.X - root.X, Y: area.Y - root.Y, W: area.W, H: area.H}
-}
-
-func (w *Workspace) previewArea(edge Location, root ui.Rect) ui.Rect {
-	if r := w.dockAreaBounds(edge); len(w.edges[edge].tabs.Peek()) != 0 && r.W > 0 && r.H > 0 {
-		return r
-	}
-	r := ui.Rect{W: root.W, H: root.H}
-	if edge == Left || edge == Right {
-		if top := w.dockAreaBounds(Top); top.H > 0 {
-			r.Y = min(root.H, top.Y+top.H)
-		}
-		if bottom := w.dockAreaBounds(Bottom); bottom.H > 0 {
-			r.H = max(0, bottom.Y-r.Y)
-		} else {
-			r.H = max(0, root.H-r.Y)
-		}
-		r.W = root.W * 0.25
-		if edge == Right {
-			r.X = root.W - r.W
-		}
-	} else {
-		r.H = root.H * 0.25
-		if edge == Bottom {
-			r.Y = root.H - r.H
-		}
-	}
-	return r
 }

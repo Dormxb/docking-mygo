@@ -62,8 +62,9 @@ type dockEdge struct {
 	tabs     *ui.Signal[[]*panelState]
 	rail     *ui.Signal[[]*panelState]
 	selected *ui.Signal[*panelState]
-	split    *ui.Signal[float32]
+	split    *ui.Signal[float32] // percentage occupied by this edge's pane
 	area     ui.Element
+	motion   bool // last change that opened or emptied this edge
 }
 
 type dragPreview struct {
@@ -123,7 +124,7 @@ func (w *Workspace) init() {
 		return
 	}
 	w.byID = make(map[string]*panelState)
-	initialSplit := [...]float32{Left: 23, Right: 77, Top: 25, Bottom: 72}
+	initialSplit := [...]float32{Left: 23, Right: 23, Top: 25, Bottom: 28}
 	for at := Left; at <= Bottom; at++ {
 		w.edges[at] = dockEdge{
 			tabs:     ui.NewSignalFunc([]*panelState(nil), slices.Equal),
@@ -144,14 +145,14 @@ func (w *Workspace) Dock(id string, edge Location) error {
 	if edge < Left || edge > Bottom {
 		return fmt.Errorf("docking: %d is not an edge", edge)
 	}
-	return w.move(id, edge)
+	return w.move(id, edge, false)
 }
 
 // Float shows a registered panel in an independent child window. AttachWindow
 // must be called before opening an independent window.
-func (w *Workspace) Float(id string) error { return w.move(id, Floating) }
+func (w *Workspace) Float(id string) error { return w.move(id, Floating, false) }
 
-func (w *Workspace) move(id string, at Location) error {
+func (w *Workspace) move(id string, at Location, animate bool) error {
 	p, ok := w.byID[id]
 	if !ok {
 		return fmt.Errorf("docking: unknown panel %q", id)
@@ -171,7 +172,7 @@ func (w *Workspace) move(id string, at Location) error {
 	} else {
 		w.scheduleFloat(p)
 	}
-	w.refreshLayout(p)
+	w.refreshLayoutWithMotion(p, animate)
 	return nil
 }
 
@@ -189,7 +190,7 @@ func (w *Workspace) Close(id string) error {
 		w.dismissAutoHide()
 	}
 	w.closeFloat(p)
-	w.refreshLayout(nil)
+	w.refreshLayoutWithMotion(nil, true)
 	return nil
 }
 
@@ -205,7 +206,7 @@ func (w *Workspace) Show(id string) error {
 		w.openAutoHide(p, true)
 		return nil
 	}
-	return w.move(id, p.location)
+	return w.move(id, p.location, true)
 }
 
 // SetAutoHide moves a docked panel to or from its edge's auto-hide rail.
@@ -226,7 +227,7 @@ func (w *Workspace) SetAutoHide(id string, enabled bool) error {
 	if w.autoOpen.Peek() == p {
 		w.dismissAutoHide()
 	}
-	w.refreshLayout(p)
+	w.refreshLayoutWithMotion(p, true)
 	return nil
 }
 
@@ -269,6 +270,10 @@ func (w *Workspace) LocationOf(id string) (Location, bool) {
 // Publish the latest membership and selection for each edge. The slices are
 // replaced so unchanged groups keep their mounted views.
 func (w *Workspace) refreshLayout(activate *panelState) {
+	w.refreshLayoutWithMotion(activate, false)
+}
+
+func (w *Workspace) refreshLayoutWithMotion(activate *panelState, animate bool) {
 	var tabs, rails [Bottom + 1][]*panelState
 	for _, p := range w.panels {
 		if !p.visible || p.location == Floating {
@@ -282,6 +287,9 @@ func (w *Workspace) refreshLayout(activate *panelState) {
 	}
 	for at := Left; at <= Bottom; at++ {
 		edge := &w.edges[at]
+		if (len(edge.tabs.Peek()) == 0) != (len(tabs[at]) == 0) {
+			edge.motion = animate
+		}
 		edge.tabs.Set(tabs[at])
 		edge.rail.Set(rails[at])
 		selected := edge.selected.Peek()
