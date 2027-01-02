@@ -89,6 +89,7 @@ type Workspace struct {
 	autoPanel   ui.Element
 
 	root    ui.Element
+	tree    DockTree
 	context *ui.Context
 	host    workspaceHost
 }
@@ -133,6 +134,11 @@ func (w *Workspace) init() {
 			split:    ui.NewSignal(initialSplit[at]),
 		}
 	}
+	_ = w.tree.Insert(&DockArea{ID: "central"}, Left)
+	_ = w.tree.Insert(&DockArea{ID: "left"}, Left)
+	_ = w.tree.Insert(&DockArea{ID: "right"}, Right)
+	_ = w.tree.Insert(&DockArea{ID: "top"}, Top)
+	_ = w.tree.Insert(&DockArea{ID: "bottom"}, Bottom)
 	w.previewing = ui.NewSignal(dragPreview{})
 	w.liveFloat = ui.NewSignal((*panelState)(nil))
 	w.autoOpen = ui.NewSignal((*panelState)(nil))
